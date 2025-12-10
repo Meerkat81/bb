@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cosmic Scale Visualization</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        canvas { display: block; }
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: white;
+            pointer-events: none;
+            text-shadow: 0 0 10px rgba(0,0,0,0.8);
+        }
+        h1 { margin: 0; font-weight: 300; letter-spacing: 2px; text-transform: uppercase; font-size: 2rem; }
+        #scale-display { font-size: 1.2rem; color: #4facfe; margin-top: 5px; font-family: monospace; }
+        #instructions {
+            position: absolute;
+            bottom: 30px;
+            width: 100%;
+            text-align: center;
+            color: rgba(255,255,255,0.5);
+            pointer-events: none;
+            font-size: 0.9rem;
+            animation: pulse 2s infinite;
+        }
+        #slider-container {
+            position: absolute;
+            right: 30px;
+            top: 50%;
+            transform: translateY(-50%);
+            height: 60%;
+            width: 4px;
+            background: rgba(255,255,255,0.2);
+            border-radius: 2px;
+            pointer-events: auto;
+            cursor: pointer;
+        }
+        #slider-handle {
+            width: 16px;
+            height: 16px;
+            background: #4facfe;
+            border-radius: 50%;
+            position: absolute;
+            left: -6px;
+            top: 0%; /* Dynamic */
+            box-shadow: 0 0 10px #4facfe;
+            transition: transform 0.1s;
+        }
+        #slider-container:hover #slider-handle { transform: scale(1.2); }
+        
+        @keyframes pulse {
+            0%, 100% { opacity: 0.4; }
+            50% { opacity: 0.8; }
+        }
+
+        .label {
+            position: absolute;
+            color: white;
+            padding: 5px 10px;
+            background: rgba(0,0,0,0.6);
+            border: 1px solid rgba(79, 172, 254, 0.4);
+            border-radius: 4px;
+            font-size: 0.8rem;
+            pointer-events: none;
+            opacity: 0;
+            transition: opacity 0.3s;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui">
+        <h1 id="object-name">Loading...</h1>
+        <div id="scale-display">Scale: 10^-15 meters</div>
+    </div>
+
+    <div id="slider-container">
+        <div id="slider-handle"></div>
+    </div>
+
+    <div id="instructions">SCROLL to Zoom In/Out</div>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+
+        // --- Configuration ---
+        const SCENE_CONFIG = {
+            minExp: -16, // 10^-16 meters (Subatomic)
+            maxExp: 27,  // 10^27 meters (Observable Universe)
+            startExp: 0, // Start at 1 meter (Beach Ball)
+            zoomSpeed: 0.05
+        };
+
+        let currentExp = 0; // The current exponent of the camera view
+        let targetExp = 0;  // For smooth damping
+
+        // --- Setup Scene ---
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x000000, 0.02); // Deep space fade
+
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.01, 1000);
+        camera.position.z = 2.5; // Fixed camera distance, world scales around 0,0,0
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        document.body.appendChild(renderer.domElement);
+
+        // --- Lighting ---
+        const ambientLight = new THREE.AmbientLight(0x404040, 2); // Soft white light
+        scene.add(ambientLight);
+        
+        const sunLight = new THREE.PointLight(0xffffff, 3, 0);
+        sunLight.position.set(10, 10, 10);
+        scene.add(sunLight);
+
+        // --- Texture Generators (Procedural) ---
+        function createTexture(type) {
+            const canvas = document.createElement('canvas');
+            canvas.width = 512;
+            canvas.height = 512;
+            const ctx = canvas.getContext('2d');
+            const cx = 256, cy = 256;
+
+            if (type === 'glow') {
+                const grd = ctx.createRadialGradient(cx, cy, 0, cx, cy, 256);
+                grd.addColorStop(0, 'rgba(255, 255, 255, 1)');
+                grd.addColorStop(0.2, 'rgba(0, 200, 255, 0.5)');
+                grd.addColorStop(1, 'rgba(0, 0, 0, 0)');
+                ctx.fillStyle = grd;
+                ctx.fillRect(0,0,512,512);
+            } 
+            else if (type === 'beachball') {
+                ctx.fillStyle = 'white';
+                ctx.fillRect(0,0,512,512);
+                const colors = ['#ff0000', '#00ff00', '#0000ff', '#ffff00', '#ffffff', '#ffa500'];
+                const slice = 512 / 6;
+                colors.forEach((c, i) => {
+                    ctx.fillStyle = c;
+                    ctx.fillRect(i * slice, 0, slice, 512);
+                });
+            }
+            else if (type === 'earth') {
+                ctx.fillStyle = '#001a33'; // Deep ocean
+                ctx.fillRect(0,0,512,512);
+                // Simple noise for continents
+                for(let i=0; i<3000; i++) {
+                    ctx.fillStyle = Math.random() > 0.5 ? '#228B22' : '#1E90FF'; // Green or lighter blue
+                    const x = Math.random() * 512;
+                    const y = Math.random() * 512;
+                    const r = Math.random() * 40;
+                    ctx.beginPath();
+                    ctx.arc(x,y,r,0,Math.PI*2);
+                    ctx.fill();
+                }
+                // Clouds
+                ctx.fillStyle = 'rgba(255,255,255,0.3)';
+                for(let i=0; i<500; i++) {
+                    const x = Math.random() * 512;
+                    const y = Math.random() * 512;
+                    const r = Math.random() * 20;
+                    ctx.beginPath();
+                    ctx.arc(x,y,r,0,Math.PI*2);
+                    ctx.fill();
+                }
+            }
+            else if (type === 'sun') {
+                ctx.fillStyle = '#ff8c00';
+                ctx.fillRect(0,0,512,512);
+                for(let i=0; i<500; i++) {
+                    ctx.fillStyle = `rgba(255, ${Math.floor(Math.random()*200)}, 0, 0.1)`;
+                    const x = Math.random() * 512;
+                    const y = Math.random() * 512;
+                    const r = Math.random() * 50;
+                    ctx.beginPath();
+                    ctx.arc(x,y,r,0,Math.PI*2);
+                    ctx.fill();
+                }
+            }
+            else if (type === 'galaxy') {
+                // Particle sprite
+                const grd = ctx.createRadialGradient(cx, cy, 0, cx, cy, 256);
+                grd.addColorStop(0, 'rgba(255, 230, 200, 1)');
+                grd.addColorStop(0.4, 'rgba(100, 150, 255, 0.4)');
+                grd.addColorStop(1, 'rgba(0,0,0,0)');
+                ctx.fillStyle = grd;
+                ctx.fillRect(0,0,512,512);
+            }
+
+            const tex = new THREE.CanvasTexture(canvas);
+            return tex;
+        }
+
+        // --- Object Factory ---
+        const objects = [];
+
+        function addObject(name, exponent, mesh, rotationSpeed = 0) {
+            scene.add(mesh);
+            objects.push({
+                name: name,
+                exponent: exponent,
+                mesh: mesh,
+                rotationSpeed: rotationSpeed,
+                baseScale: 1
+            });
+        }
+
+        // 1. Proton (10^-15)
+        const protonGeo = new THREE.SphereGeometry(1, 32, 32);
+        const protonMat = new THREE.MeshBasicMaterial({ map: createTexture('glow'), transparent: true, opacity: 0.9, color: 0xff3333, blending: THREE.AdditiveBlending });
+        const proton = new THREE.Mesh(protonGeo, protonMat);
+        addObject("Proton", -15, proton, 0.01);
+
+        // 2. Atom (10^-10) - Nucleus + Electron Cloud
+        const atomGroup = new THREE.Group();
+        const nucGeo = new THREE.SphereGeometry(0.2, 16, 16);
+        const nucMat = new THREE.MeshStandardMaterial({ color: 0x888888, emissive: 0x222222 });
+        atomGroup.add(new THREE.Mesh(nucGeo, nucMat)); // Nucleus
+        // Electrons rings
+        for (let i = 0; i < 3; i++) {
+            const ringGeo = new THREE.TorusGeometry(0.8 + (i*0.2), 0.01, 16, 100);
+            const ringMat = new THREE.MeshBasicMaterial({ color: 0x4facfe, transparent: true, opacity: 0.5 });
+            const ring = new THREE.Mesh(ringGeo, ringMat);
+            ring.rotation.x = Math.random() * Math.PI;
+            ring.rotation.y = Math.random() * Math.PI;
+            atomGroup.add(ring);
+        }
+        addObject("Carbon Atom", -10, atomGroup, 0.02);
+
+        // 3. DNA (10^-8) - Double Helix
+        const dnaGroup = new THREE.Group();
+        const dnaCount = 20;
+        for (let i = 0; i < dnaCount; i++) {
+            const y = (i - dnaCount/2) * 0.5;
+            const angle = i * 0.5;
+            const r = 1;
+            
+            const b1 = new THREE.Mesh(new THREE.SphereGeometry(0.2,16,16), new THREE.MeshLambertMaterial({color: 0xff00ff}));
+            b1.position.set(Math.cos(angle)*r, y, Math.sin(angle)*r);
+            dnaGroup.add(b1);
+
+            const b2 = new THREE.Mesh(new THREE.SphereGeometry(0.2,16,16), new THREE.MeshLambertMaterial({color: 0x00ffff}));
+            b2.position.set(Math.cos(angle + Math.PI)*r, y, Math.sin(angle + Math.PI)*r);
+            dnaGroup.add(b2);
+
+            // Connector
+            const barGeo = new THREE.CylinderGeometry(0.05, 0.05, r*2);
+            const bar = new THREE.Mesh(barGeo, new THREE.MeshBasicMaterial({color: 0xffffff}));
+            bar.rotation.z = Math.PI / 2;
+            bar.rotation.y = angle;
+            bar.position.y = y;
+            dnaGroup.add(bar);
+        }
+        dnaGroup.rotation.z = Math.PI / 4;
+        addObject("DNA Strand", -8.5, dnaGroup, 0.005);
+
+        // 4. Beach Ball (10^-1 approx 0.5m)
+        const ballGeo = new THREE.SphereGeometry(1, 32, 32);
+        const ballMat = new THREE.MeshStandardMaterial({ map: createTexture('beachball'), roughness: 0.2, metalness: 0.1 });
+        const beachBall = new THREE.Mesh(ballGeo, ballMat);
+        addObject("Beach Ball", -0.3, beachBall, 0.01);
+
+        // 5. Earth (10^7)
+        const earthGeo = new THREE.SphereGeometry(1, 64, 64);
+        const earthMat = new THREE.MeshStandardMaterial({ map: createTexture('earth'), roughness: 0.8 });
+        const earth = new THREE.Mesh(earthGeo, earthMat);
+        addObject("Earth", 7, earth, 0.002);
+
+        // 6. Sun (10^9)
+        const sunGeo = new THREE.SphereGeometry(1, 64, 64);
+        const sunMat = new THREE.MeshBasicMaterial({ map: createTexture('sun') }); // Emissive look
+        const sun = new THREE.Mesh(sunGeo, sunMat);
+        // Add a glow sprite
+        const spriteMat = new THREE.SpriteMaterial({ map: createTexture('glow'), color: 0xffaa00, transparent: true, blending: THREE.AdditiveBlending });
+        const sunGlow = new THREE.Sprite(spriteMat);
+        sunGlow.scale.set(3, 3, 1);
+        sun.add(sunGlow);
+        addObject("The Sun", 9, sun, 0.001);
+
+        // 7. Solar System (10^12)
+        const solarSys = new THREE.Group();
+        const sunCore = new THREE.Mesh(new THREE.SphereGeometry(0.1, 16, 16), new THREE.MeshBasicMaterial({color: 0xffcc00}));
+        solarSys.add(sunCore);
+        // Orbits
+        [0.4, 0.7, 1.0, 1.5, 5.2].forEach((dist, i) => {
+            const orbitGeo = new THREE.RingGeometry(dist, dist+0.02, 64);
+            const orbitMat = new THREE.MeshBasicMaterial({color: 0xffffff, opacity: 0.2, transparent: true, side: THREE.DoubleSide});
+            const orbit = new THREE.Mesh(orbitGeo, orbitMat);
+            orbit.rotation.x = Math.PI / 2;
+            solarSys.add(orbit);
+        });
+        addObject("Solar System", 12, solarSys, 0.0005);
+
+        // 8. Galaxy (10^21) - Milky Way
+        const galaxyGeo = new THREE.BufferGeometry();
+        const count = 5000;
+        const positions = new Float32Array(count * 3);
+        const colors = new Float32Array(count * 3);
+        const colorObj = new THREE.Color();
+
+        for(let i=0; i<count; i++) {
+            const i3 = i*3;
+            // Spiral distribution
+            const r = Math.random() * 5 + 0.5;
+            const spin = r * 2;
+            const angle = Math.random() * Math.PI * 2 + spin;
+            
+            // Random scatter
+            const x = Math.cos(angle) * r + (Math.random()-0.5)*0.5;
+            const z = Math.sin(angle) * r + (Math.random()-0.5)*0.5;
+            const y = (Math.random()-0.5) * (1/(r*0.5)); // flatter at edges
+
+            positions[i3] = x;
+            positions[i3+1] = y;
+            positions[i3+2] = z;
+
+            // Color gradient: Center white/yellow -> Edge blue/purple
+            const mix = Math.random();
+            if (r < 2) colorObj.setHex(0xffaa55); // center
+            else colorObj.setHex(0x55aaff); // arms
+            
+            colors[i3] = colorObj.r;
+            colors[i3+1] = colorObj.g;
+            colors[i3+2] = colorObj.b;
+        }
+        galaxyGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        galaxyGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        const galaxyMat = new THREE.PointsMaterial({ size: 0.1, vertexColors: true, map: createTexture('galaxy'), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
+        const galaxy = new THREE.Points(galaxyGeo, galaxyMat);
+        addObject("Milky Way Galaxy", 20.8, galaxy, 0.0002);
+
+        // 9. Cosmic Web (10^26)
+        const webGroup = new THREE.Group();
+        const webCount = 200;
+        const webMat = new THREE.LineBasicMaterial({color: 0x666666, transparent: true, opacity: 0.3});
+        // Create random nodes and connect close ones
+        const nodes = [];
+        for(let i=0; i<webCount; i++) {
+            nodes.push(new THREE.Vector3((Math.random()-0.5)*10, (Math.random()-0.5)*10, (Math.random()-0.5)*10));
+        }
+        const webGeo = new THREE.BufferGeometry().setFromPoints(nodes);
+        const webPoints = new THREE.Points(webGeo, new THREE.PointsMaterial({color: 0xaaaaaa, size: 0.05}));
+        webGroup.add(webPoints);
+        
+        // Simple lines
+        const linePoints = [];
+        for(let i=0; i<webCount; i++) {
+            for(let j=i+1; j<webCount; j++) {
+                if (nodes[i].distanceTo(nodes[j]) < 2.5) {
+                    linePoints.push(nodes[i]);
+                    linePoints.push(nodes[j]);
+                }
+            }
+        }
+        const linesGeo = new THREE.BufferGeometry().setFromPoints(linePoints);
+        const webLines = new THREE.LineSegments(linesGeo, webMat);
+        webGroup.add(webLines);
+        addObject("Cosmic Web", 26, webGroup, 0.0001);
+
+
+        // --- Starfield Background ---
+        const starGeo = new THREE.BufferGeometry();
+        const starCount = 2000;
+        const starPos = new Float32Array(starCount * 3);
+        for(let i=0; i<starCount*3; i++) {
+            starPos[i] = (Math.random() - 0.5) * 100;
+        }
+        starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+        const starMat = new THREE.PointsMaterial({color: 0xffffff, size: 0.1, transparent: true, opacity: 0.8});
+        const starField = new THREE.Points(starGeo, starMat);
+        scene.add(starField);
+
+
+        // --- Inputs ---
+        function updateScale(delta) {
+            targetExp += delta * SCENE_CONFIG.zoomSpeed * 20; // Speed multiplier
+            targetExp = Math.max(SCENE_CONFIG.minExp, Math.min(SCENE_CONFIG.maxExp, targetExp));
+        }
+
+        window.addEventListener('wheel', (e) => {
+            updateScale(e.deltaY * 0.005);
+        });
+
+        // Slider Interaction
+        const sliderContainer = document.getElementById('slider-container');
+        const sliderHandle = document.getElementById('slider-handle');
+        let isDragging = false;
+
+        sliderContainer.addEventListener('mousedown', (e) => {
+            isDragging = true;
+            handleSlider(e);
+        });
+        window.addEventListener('mouseup', () => isDragging = false);
+        window.addEventListener('mousemove', (e) => {
+            if(isDragging) handleSlider(e);
+        });
+
+        function handleSlider(e) {
+            const rect = sliderContainer.getBoundingClientRect();
+            let y = e.clientY - rect.top;
+            y = Math.max(0, Math.min(rect.height, y));
+            const pct = y / rect.height;
+            
+            // Map percentage back to exponent
+            // Top (0%) = Max Scale, Bottom (100%) = Min Scale
+            const range = SCENE_CONFIG.maxExp - SCENE_CONFIG.minExp;
+            targetExp = SCENE_CONFIG.maxExp - (pct * range);
+        }
+
+        function updateSliderUI() {
+            const range = SCENE_CONFIG.maxExp - SCENE_CONFIG.minExp;
+            const pct = (SCENE_CONFIG.maxExp - currentExp) / range;
+            const safePct = Math.max(0, Math.min(1, pct));
+            sliderHandle.style.top = (safePct * 100) + '%';
+        }
+
+        // --- Render Loop ---
+        const nameEl = document.getElementById('object-name');
+        const scaleEl = document.getElementById('scale-display');
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // Smooth Zoom
+            currentExp += (targetExp - currentExp) * 0.1;
+
+            // UI Update
+            scaleEl.innerText = `Scale: 10^${currentExp.toFixed(1)} meters`;
+            updateSliderUI();
+
+            // Find dominant object
+            let closestObj = objects[0];
+            let minDiff = Infinity;
+
+            objects.forEach(obj => {
+                // Determine scale relative to camera view
+                // formula: scale = 10 ^ (objExp - currentExp)
+                const relativeExp = obj.exponent - currentExp;
+                const scale = Math.pow(10, relativeExp);
+                
+                // Visibility Logic
+                // We want objects to be visible when scale is roughly between 0.1 and 10
+                // Fade out otherwise
+                
+                obj.mesh.scale.set(scale, scale, scale);
+                obj.mesh.rotation.y += obj.rotationSpeed;
+                if(obj.name === "Galaxy") obj.mesh.rotation.z += obj.rotationSpeed * 0.5;
+
+                // Opacity fade
+                let opacity = 0;
+                // Peak visibility when relativeExp is around 0 (object is 1 unit size)
+                // Fade out if it gets too small (relativeExp < -3) or too big (relativeExp > 2)
+                if (relativeExp > -4 && relativeExp < 3) {
+                    // Triangle wave function for opacity
+                    // 1 at 0, 0 at -4 and 3
+                    if (relativeExp < 0) opacity = 1 - (Math.abs(relativeExp) / 4);
+                    else opacity = 1 - (Math.abs(relativeExp) / 3);
+                }
+                
+                obj.mesh.visible = opacity > 0.01;
+                
+                // Handle opacity on materials
+                if (obj.mesh.material) {
+                    obj.mesh.material.opacity = Math.max(0, opacity);
+                    obj.mesh.material.transparent = true;
+                }
+                // Handle groups/children
+                obj.mesh.traverse((child) => {
+                    if (child.material) {
+                        child.material.opacity = Math.max(0, opacity);
+                        child.material.transparent = true;
+                    }
+                });
+
+                // Track dominant object for UI Name
+                const diff = Math.abs(relativeExp);
+                if (diff < minDiff) {
+                    minDiff = diff;
+                    closestObj = obj;
+                }
+            });
+
+            // Update Name
+            if (minDiff < 2.5) {
+                nameEl.innerText = closestObj.name;
+                nameEl.style.opacity = 1;
+            } else {
+                nameEl.style.opacity = 0.5; // Transitioning
+            }
+
+            // Move stars slightly for depth effect
+            starField.position.z = (currentExp * 0.5) % 100;
+
+            renderer.render(scene, camera);
+        }
+
+        // Handle Resize
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // Initialize Slider position
+        targetExp = -0.3; // Start at beach ball
+        currentExp = -0.3; 
+        
+        animate();
+    </script>
+</body>
+</html>
